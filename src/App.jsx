@@ -1,5 +1,17 @@
 import { useState, useMemo, useCallback } from "react";
 
+// ─── Sizing (everything flows from these two values) ─────────────
+
+const TOKEN_SIZE = 36;
+const CUP_SIZE = 44;
+const CUP_MIN = 30;
+const CUP_GAP = 5;
+
+const TROUGH_PAD_V = 10;
+const TROUGH_PAD_H = 6;
+const TROUGH_BORDER = 1;
+const ALIGN_PAD = TROUGH_PAD_H + TROUGH_BORDER; // horizontal inset so pegs/labels align with cups
+
 // ─── Configuration ───────────────────────────────────────────────
 
 const CELL_COUNT = 9;
@@ -20,10 +32,10 @@ const THEME = {
 };
 
 const TOKENS = {
-  clear:  { name: "Action",     color: "#A8C8E8", highlight: "#E0F0FF", shadow: "#5A8AAE" },
-  yellow: { name: "Obstacle",   color: "#F0C040", highlight: "#FFF4CC", shadow: "#B8880A" },
-  red:    { name: "Impediment", color: "#D94040", highlight: "#FFB0B0", shadow: "#8B1A1A" },
-  black:  { name: "Injury",    color: "#3A3A3A", highlight: "#6A6A6A", shadow: "#111111" },
+  clear:  { name: "Action",     color: "#A8C8E8", highlight: "#E0F0FF", shadow: "#5A8AAE", dim: "rgba(168,200,232,0.12)" },
+  yellow: { name: "Obstacle",   color: "#F0C040", highlight: "#FFF4CC", shadow: "#B8880A", dim: "rgba(240,192,64,0.12)" },
+  red:    { name: "Impediment", color: "#D94040", highlight: "#FFB0B0", shadow: "#8B1A1A", dim: "rgba(217,64,64,0.12)" },
+  black:  { name: "Injury",    color: "#3A3A3A", highlight: "#6A6A6A", shadow: "#111111", dim: "rgba(58,58,58,0.12)" },
 };
 
 const ZONES = {
@@ -38,7 +50,49 @@ const PEG_CONFIG = [
   { key: "doomed", label: "Doomed (red)" },
 ];
 
-const NON_CLEAR_TYPES = ["yellow", "red", "black"];
+const NON_CLEAR_TYPES = Object.keys(TOKENS).filter((t) => t !== "clear");
+
+const POOL_ROWS = [
+  { type: "yellow", max: 5 },
+  { type: "red",    max: 3 },
+  { type: "black",  max: 1 },
+];
+const POOL_TOTAL = POOL_ROWS.reduce((sum, r) => sum + r.max, 0);
+
+// ─── Shared style fragments ─────────────────────────────────────
+
+const cupSizing = {
+  width: CUP_SIZE,
+  minWidth: CUP_MIN,
+  flexShrink: 1,
+  aspectRatio: "1",
+};
+
+const buttonBase = {
+  border: "none",
+  borderRadius: 8,
+  cursor: "pointer",
+  fontFamily: "inherit",
+  color: THEME.text,
+};
+
+const sectionLabel = {
+  fontSize: 10,
+  textTransform: "uppercase",
+  letterSpacing: 1.5,
+  opacity: 0.5,
+  marginBottom: 5,
+};
+
+const inputBase = {
+  background: THEME.ink(0.3),
+  border: `1px solid ${THEME.glass(0.15)}`,
+  borderRadius: 8,
+  padding: "8px 12px",
+  color: THEME.text,
+  fontFamily: "inherit",
+  outline: "none",
+};
 
 // ─── Hooks ───────────────────────────────────────────────────────
 
@@ -76,7 +130,13 @@ function useBoard() {
       { key: "doomed", start: pegs.risky, end: pegs.doomed },
     ].filter((z) => z.end > z.start);
 
-    return { filledCount, highestFilled, currentZone, isBeyond, actionGroups, actionNames, zoneSpans };
+    const cups = cells.map((token, i) => ({
+      token,
+      zone: getZone(i),
+      disabled: i >= pegs.doomed,
+    }));
+
+    return { filledCount, currentZone, isBeyond, actionGroups, actionNames, zoneSpans, cups };
   }, [cells, pegs, getZone]);
 
   const placeToken = useCallback((index, type, label) => {
@@ -97,7 +157,6 @@ function useBoard() {
     const v = parseInt(val);
     setPegs((prev) => {
       const next = { ...prev, [zone]: v };
-      // enforce free ≤ risky ≤ doomed
       if (zone === "free") {
         if (next.risky < v) next.risky = v;
         if (next.doomed < next.risky) next.doomed = next.risky;
@@ -112,7 +171,7 @@ function useBoard() {
     });
   }, []);
 
-  return { cells, pegs, getZone, ...derived, placeToken, removeToken, endAction, clearAll, updatePeg };
+  return { pegs, ...derived, placeToken, removeToken, endAction, clearAll, updatePeg };
 }
 
 function useModal() {
@@ -141,9 +200,32 @@ function useModal() {
   return { state, tokenType, nameInput, setNameInput, openAdd, openView, close, pickClear };
 }
 
+const buildFullPool = () =>
+  Object.fromEntries(POOL_ROWS.map(({ type, max }) => [type, Array(max).fill(true)]));
+
+function usePersonalPool() {
+  const [slots, setSlots] = useState(buildFullPool);
+
+  const toggle = useCallback((type, index) => {
+    setSlots((prev) => ({
+      ...prev,
+      [type]: prev[type].map((v, i) => (i === index ? !v : v)),
+    }));
+  }, []);
+
+  const refillAll = useCallback(() => setSlots(buildFullPool()), []);
+
+  const totalRemaining = useMemo(
+    () => Object.values(slots).flat().filter(Boolean).length,
+    [slots]
+  );
+
+  return { slots, totalRemaining, totalMax: POOL_TOTAL, toggle, refillAll };
+}
+
 // ─── Presentational Components ───────────────────────────────────
 
-function TokenBead({ type, label, size = 32 }) {
+function TokenBead({ type, label, size = TOKEN_SIZE }) {
   const t = TOKENS[type];
   const abbr = label ? label.slice(0, ABBREVIATION_LENGTH) : "";
   return (
@@ -205,9 +287,9 @@ function PegRail({ pegs }) {
   }, [pegs]);
 
   return (
-    <div style={{ display: "flex", gap: 4, marginBottom: 2, padding: "0 2px" }}>
+    <div style={{ display: "flex", gap: CUP_GAP, marginBottom: 2, padding: `0 ${ALIGN_PAD}px` }}>
       {Array.from({ length: CELL_COUNT }, (_, i) => (
-        <div key={i} style={{ flex: 1, display: "flex", justifyContent: "center", height: 22, alignItems: "flex-end" }}>
+        <div key={i} style={{ ...cupSizing, display: "flex", justifyContent: "center", height: 22, alignItems: "flex-end" }}>
           {pegPositions[i] && <PegMarker zone={pegPositions[i]} />}
         </div>
       ))}
@@ -218,7 +300,7 @@ function PegRail({ pegs }) {
 function ZoneLabels({ zoneSpans }) {
   const overflow = zoneSpans.length > 0 ? zoneSpans[zoneSpans.length - 1].end : CELL_COUNT;
   return (
-    <div style={{ display: "flex", marginBottom: 4, padding: "0 2px" }}>
+    <div style={{ display: "flex", marginBottom: 4, padding: `0 ${ALIGN_PAD}px` }}>
       {zoneSpans.map((z) => (
         <div
           key={z.key}
@@ -246,17 +328,16 @@ function ZoneLabels({ zoneSpans }) {
   );
 }
 
-function Cell({ token, zone, disabled, onClick }) {
+function Cup({ token, tint, disabled, onClick }) {
   const bg = disabled
     ? `radial-gradient(circle at 50% 55%, ${THEME.ink(0.35)}, ${THEME.ink(0.2)})`
-    : `radial-gradient(circle at 50% 58%, ${THEME.ink(0.38)} 0%, ${ZONES[zone]?.dim || THEME.ink(0.1)} 65%, ${THEME.ink(0.18)} 100%)`;
+    : `radial-gradient(circle at 50% 58%, ${THEME.ink(0.38)} 0%, ${tint || THEME.ink(0.1)} 65%, ${THEME.ink(0.18)} 100%)`;
 
   return (
     <button
       onClick={disabled ? undefined : onClick}
       style={{
-        flex: 1,
-        aspectRatio: "1",
+        ...cupSizing,
         borderRadius: "50%",
         border: "none",
         cursor: disabled ? "default" : "pointer",
@@ -276,7 +357,7 @@ function Cell({ token, zone, disabled, onClick }) {
       onMouseLeave={(e) => { e.currentTarget.style.transform = "scale(1)"; }}
     >
       {token ? (
-        <TokenBead type={token.type} label={token.label} size={36} />
+        <TokenBead type={token.type} label={token.label} />
       ) : (
         <div style={{ width: 8, height: 8, borderRadius: "50%", background: THEME.glass(0.06) }} />
       )}
@@ -284,37 +365,73 @@ function Cell({ token, zone, disabled, onClick }) {
   );
 }
 
-function CellRow({ cells, getZone, pegs, onCellClick }) {
+function Trough({ children }) {
   return (
     <div
       style={{
         display: "flex",
-        gap: 5,
-        padding: "10px 6px",
+        gap: CUP_GAP,
+        padding: `${TROUGH_PAD_V}px ${TROUGH_PAD_H}px`,
         background: THEME.trough,
         borderRadius: 14,
-        border: `1px solid ${THEME.ink(0.2)}`,
+        border: `${TROUGH_BORDER}px solid ${THEME.ink(0.2)}`,
         boxShadow: `inset 0 2px 6px ${THEME.ink(0.3)}`,
       }}
     >
-      {cells.map((token, i) => (
-        <Cell
-          key={i}
-          token={token}
-          zone={getZone(i)}
-          disabled={i >= pegs.doomed}
-          onClick={() => onCellClick(i)}
-        />
-      ))}
+      {children}
     </div>
   );
 }
 
-function CellNumbers() {
+function Panel({ children }) {
   return (
-    <div style={{ display: "flex", gap: 5, padding: "3px 6px 0", opacity: 0.3 }}>
-      {Array.from({ length: CELL_COUNT }, (_, i) => (
-        <div key={i} style={{ flex: 1, textAlign: "center", fontSize: 10 }}>
+    <div
+      style={{
+        fontFamily: THEME.font,
+        width: "fit-content",
+        maxWidth: "100%",
+        margin: "0 auto",
+        background: THEME.board,
+        borderRadius: 18,
+        padding: 16,
+        boxSizing: "border-box",
+        boxShadow: `0 10px 40px ${THEME.ink(0.5)}, inset 0 1px 0 ${THEME.glass(0.06)}, 0 0 0 1px ${THEME.ink(0.3)}`,
+        color: THEME.text,
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+function ResetButton({ label, enabled, onClick }) {
+  return (
+    <div style={{ marginTop: 14, textAlign: "center" }}>
+      <button
+        onClick={enabled ? onClick : undefined}
+        style={{
+          ...buttonBase,
+          padding: "4px 10px",
+          fontSize: 11,
+          letterSpacing: 1,
+          textTransform: "uppercase",
+          background: enabled ? THEME.glass(0.08) : "none",
+          border: `1px solid ${enabled ? THEME.glass(0.12) : "transparent"}`,
+          color: enabled ? THEME.textMuted : THEME.glass(0.15),
+          cursor: enabled ? "pointer" : "default",
+        }}
+      >
+        {label}
+      </button>
+    </div>
+  );
+}
+
+function CupNumbers({ count }) {
+  return (
+    <div style={{ display: "flex", gap: CUP_GAP, padding: `3px ${ALIGN_PAD}px 0`, opacity: 0.3 }}>
+      {Array.from({ length: count }, (_, i) => (
+        <div key={i} style={{ ...cupSizing, textAlign: "center", fontSize: 10 }}>
           {i + 1}
         </div>
       ))}
@@ -357,9 +474,7 @@ function ActionList({ actionGroups, actionNames, onEnd }) {
   if (actionNames.length === 0) return null;
   return (
     <div style={{ marginTop: 12 }}>
-      <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: 1.5, opacity: 0.5, marginBottom: 5 }}>
-        Active Actions
-      </div>
+      <div style={sectionLabel}>Active Actions</div>
       {actionNames.map((name) => (
         <div
           key={name}
@@ -378,16 +493,7 @@ function ActionList({ actionGroups, actionNames, onEnd }) {
           </span>
           <button
             onClick={() => onEnd(name)}
-            style={{
-              background: THEME.glass(0.08),
-              border: "none",
-              borderRadius: 4,
-              padding: "3px 10px",
-              color: "#E88",
-              cursor: "pointer",
-              fontSize: 11,
-              fontFamily: "inherit",
-            }}
+            style={{ ...buttonBase, background: THEME.glass(0.08), borderRadius: 4, padding: "3px 10px", color: "#E88", fontSize: 11 }}
           >
             End
           </button>
@@ -397,15 +503,15 @@ function ActionList({ actionGroups, actionNames, onEnd }) {
   );
 }
 
-function TokenSummary({ cells }) {
+function TokenSummary({ cups }) {
   const counts = useMemo(() => {
     const result = {};
     NON_CLEAR_TYPES.forEach((type) => {
-      const count = cells.filter((c) => c?.type === type).length;
+      const count = cups.filter((c) => c.token?.type === type).length;
       if (count > 0) result[type] = count;
     });
     return result;
-  }, [cells]);
+  }, [cups]);
 
   const types = Object.keys(counts);
   if (types.length === 0) return null;
@@ -441,15 +547,7 @@ function ConfigPanel({ pegs, onUpdate }) {
           <select
             value={pegs[key]}
             onChange={(e) => onUpdate(key, e.target.value)}
-            style={{
-              background: THEME.ink(0.3),
-              border: `1px solid ${THEME.glass(0.15)}`,
-              borderRadius: 6,
-              padding: "4px 8px",
-              color: THEME.text,
-              fontSize: 14,
-              fontFamily: "inherit",
-            }}
+            style={{ ...inputBase, padding: "4px 8px", borderRadius: 6, fontSize: 14 }}
           >
             {Array.from({ length: CELL_COUNT }, (_, i) => (
               <option key={i} value={i + 1}>{i + 1}</option>
@@ -461,6 +559,38 @@ function ConfigPanel({ pegs, onUpdate }) {
         Cells past the red peg are beyond capacity.
       </div>
     </div>
+  );
+}
+
+// ─── Personal Pool Components ────────────────────────────────────
+
+function PoolRow({ type, slots, onToggle }) {
+  return (
+    <Trough>
+      {slots.map((filled, i) => (
+        <Cup key={i} token={filled ? { type } : null} tint={TOKENS[type].dim} onClick={() => onToggle(type, i)} />
+      ))}
+    </Trough>
+  );
+}
+
+function PersonalPool() {
+  const pool = usePersonalPool();
+
+  return (
+    <Panel>
+      <h2 style={{ fontSize: 14, fontWeight: 700, letterSpacing: 2, textTransform: "uppercase", margin: "0 0 12px", color: THEME.textMuted, textAlign: "center" }}>
+        Personal Pool
+      </h2>
+
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
+        {POOL_ROWS.map(({ type }) => (
+          <PoolRow key={type} type={type} slots={pool.slots[type]} onToggle={pool.toggle} />
+        ))}
+      </div>
+
+      <ResetButton label="Refill" enabled={pool.totalRemaining < pool.totalMax} onClick={pool.refillAll} />
+    </Panel>
   );
 }
 
@@ -503,19 +633,17 @@ function TokenPicker({ cellIndex, onPickClear, onPlace }) {
             key={type}
             onClick={() => (type === "clear" ? onPickClear() : onPlace(type))}
             style={{
+              ...buttonBase,
               background: `linear-gradient(135deg, ${info.color}33, ${info.shadow}33)`,
               border: `1.5px solid ${info.color}66`,
               borderRadius: 12,
               padding: "14px 8px",
-              color: THEME.text,
-              cursor: "pointer",
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
               gap: 8,
               fontSize: 12,
               fontWeight: 600,
-              fontFamily: "inherit",
             }}
           >
             <TokenBead type={type} size={28} />
@@ -538,42 +666,26 @@ function ActionNamer({ existingNames, nameInput, onNameChange, onConfirm }) {
         onChange={(e) => onNameChange(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && valid) onConfirm(nameInput.trim()); }}
         placeholder="e.g. Pick the lock"
-        style={{
-          width: "100%",
-          boxSizing: "border-box",
-          background: THEME.ink(0.3),
-          border: `1px solid ${THEME.glass(0.18)}`,
-          borderRadius: 8,
-          padding: "10px 12px",
-          color: THEME.text,
-          fontSize: 14,
-          marginBottom: 10,
-          outline: "none",
-          fontFamily: "inherit",
-        }}
+        style={{ ...inputBase, width: "100%", boxSizing: "border-box", padding: "10px 12px", fontSize: 14, marginBottom: 10 }}
       />
       {existingNames.length > 0 && (
         <div style={{ marginBottom: 10 }}>
-          <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: 1.5, opacity: 0.5, marginBottom: 5 }}>
-            Add to existing
-          </div>
+          <div style={sectionLabel}>Add to existing</div>
           {existingNames.map((n) => (
             <button
               key={n}
               onClick={() => onConfirm(n)}
               style={{
+                ...buttonBase,
                 display: "block",
                 width: "100%",
                 background: THEME.glass(0.05),
                 border: `1px solid ${THEME.glass(0.08)}`,
                 borderRadius: 6,
                 padding: "8px 12px",
-                color: THEME.text,
-                cursor: "pointer",
                 fontSize: 13,
                 textAlign: "left",
                 marginBottom: 4,
-                fontFamily: "inherit",
               }}
             >
               {n}
@@ -585,16 +697,15 @@ function ActionNamer({ existingNames, nameInput, onNameChange, onConfirm }) {
         disabled={!valid}
         onClick={() => { if (valid) onConfirm(nameInput.trim()); }}
         style={{
+          ...buttonBase,
           width: "100%",
-          background: valid ? "rgba(92,184,92,0.25)" : THEME.glass(0.04),
-          border: `1px solid ${valid ? "rgba(92,184,92,0.45)" : THEME.glass(0.08)}`,
-          borderRadius: 8,
           padding: 10,
-          color: valid ? "#A5D6A7" : THEME.glass(0.25),
-          cursor: valid ? "pointer" : "default",
           fontSize: 14,
           fontWeight: 600,
-          fontFamily: "inherit",
+          background: valid ? "rgba(92,184,92,0.25)" : THEME.glass(0.04),
+          border: `1px solid ${valid ? "rgba(92,184,92,0.45)" : THEME.glass(0.08)}`,
+          color: valid ? "#A5D6A7" : THEME.glass(0.25),
+          cursor: valid ? "pointer" : "default",
         }}
       >
         Place Token
@@ -621,16 +732,14 @@ function TokenViewer({ token, cellIndex, zone, onRemove }) {
       <button
         onClick={onRemove}
         style={{
+          ...buttonBase,
           width: "100%",
-          background: "rgba(217,83,79,0.18)",
-          border: "1px solid rgba(217,83,79,0.35)",
-          borderRadius: 8,
           padding: 10,
-          color: "#E88",
-          cursor: "pointer",
           fontSize: 14,
           fontWeight: 600,
-          fontFamily: "inherit",
+          background: "rgba(217,83,79,0.18)",
+          border: "1px solid rgba(217,83,79,0.35)",
+          color: "#E88",
         }}
       >
         Remove Token
@@ -641,13 +750,13 @@ function TokenViewer({ token, cellIndex, zone, onRemove }) {
 
 // ─── Main Component ──────────────────────────────────────────────
 
-export default function ConcentrationTracker() {
+function ConcentrationTracker() {
   const board = useBoard();
   const modal = useModal();
   const [showConfig, setShowConfig] = useState(false);
 
   const handleCellClick = (i) => {
-    if (board.cells[i]) {
+    if (board.cups[i].token) {
       modal.openView(i);
     } else {
       modal.openAdd(i);
@@ -664,7 +773,6 @@ export default function ConcentrationTracker() {
     modal.close();
   };
 
-  // Determine which modal content to render
   const renderModalContent = () => {
     if (!modal.state) return null;
     const { mode, cell } = modal.state;
@@ -690,12 +798,12 @@ export default function ConcentrationTracker() {
       );
     }
 
-    if (mode === "view" && board.cells[cell]) {
+    if (mode === "view" && board.cups[cell].token) {
       return (
         <TokenViewer
-          token={board.cells[cell]}
+          token={board.cups[cell].token}
           cellIndex={cell}
-          zone={board.getZone(cell)}
+          zone={board.cups[cell].zone}
           onRemove={handleRemove}
         />
       );
@@ -705,19 +813,7 @@ export default function ConcentrationTracker() {
   };
 
   return (
-    <div
-      style={{
-        fontFamily: THEME.font,
-        maxWidth: 520,
-        margin: "0 auto",
-        background: THEME.board,
-        borderRadius: 18,
-        padding: "20px 16px 16px",
-        boxShadow: `0 10px 40px ${THEME.ink(0.5)}, inset 0 1px 0 ${THEME.glass(0.06)}, 0 0 0 1px ${THEME.ink(0.3)}`,
-        color: THEME.text,
-        position: "relative",
-      }}
-    >
+    <Panel>
       {/* Header */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
         <h1 style={{ fontSize: 16, fontWeight: 700, letterSpacing: 3, textTransform: "uppercase", margin: 0, color: THEME.textMuted }}>
@@ -725,16 +821,7 @@ export default function ConcentrationTracker() {
         </h1>
         <button
           onClick={() => setShowConfig((v) => !v)}
-          style={{
-            background: THEME.glass(0.08),
-            border: `1px solid ${THEME.glass(0.12)}`,
-            borderRadius: 8,
-            padding: "5px 12px",
-            color: THEME.textMuted,
-            cursor: "pointer",
-            fontSize: 13,
-            fontFamily: "inherit",
-          }}
+          style={{ ...buttonBase, background: THEME.glass(0.08), border: `1px solid ${THEME.glass(0.12)}`, padding: "5px 12px", color: THEME.textMuted, fontSize: 13 }}
         >
           ⚙ Pegs
         </button>
@@ -744,8 +831,12 @@ export default function ConcentrationTracker() {
 
       <PegRail pegs={board.pegs} />
       <ZoneLabels zoneSpans={board.zoneSpans} />
-      <CellRow cells={board.cells} getZone={board.getZone} pegs={board.pegs} onCellClick={handleCellClick} />
-      <CellNumbers />
+      <Trough>
+        {board.cups.map((cup, i) => (
+          <Cup key={i} token={cup.token} tint={ZONES[cup.zone]?.dim} disabled={cup.disabled} onClick={() => handleCellClick(i)} />
+        ))}
+      </Trough>
+      <CupNumbers count={CELL_COUNT} />
 
       <StatusBar
         filledCount={board.filledCount}
@@ -755,33 +846,26 @@ export default function ConcentrationTracker() {
       />
 
       <ActionList actionGroups={board.actionGroups} actionNames={board.actionNames} onEnd={board.endAction} />
-      <TokenSummary cells={board.cells} />
+      <TokenSummary cups={board.cups} />
 
-      {board.filledCount > 0 && (
-        <div style={{ marginTop: 14, textAlign: "center" }}>
-          <button
-            onClick={board.clearAll}
-            style={{
-              background: "none",
-              border: "none",
-              color: THEME.glass(0.25),
-              cursor: "pointer",
-              fontSize: 11,
-              letterSpacing: 1,
-              textTransform: "uppercase",
-              fontFamily: "inherit",
-            }}
-          >
-            Clear Board
-          </button>
-        </div>
-      )}
+      <ResetButton label="Clear Board" enabled={board.filledCount > 0} onClick={board.clearAll} />
 
       {modal.state && (
         <ModalOverlay onClose={modal.close}>
           {renderModalContent()}
         </ModalOverlay>
       )}
+    </Panel>
+  );
+}
+
+// ─── App Wrapper ─────────────────────────────────────────────────
+
+export default function GameTracker() {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 16, padding: "16px 0" }}>
+      <ConcentrationTracker />
+      <PersonalPool />
     </div>
   );
 }
